@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Request, HTTPException
 import uuid, datetime
 
+from app.config import settings
 from app.security import verify_secret
 from app.parser import parse_sms
 from app.redis_store import save_sms, get_sms
@@ -35,7 +36,11 @@ async def incoming(request: Request):
 
     # проверка секрета
     # print(data.get("SECRET"))
-    verify_secret(data.get("SECRET"))
+    # verify_secret(data.get("SECRET"))
+    secret = request.query_params.get("secret")
+
+    if secret != settings.SECRET:
+        raise HTTPException(401)
 
 
     text = data.get("TEXT", "")
