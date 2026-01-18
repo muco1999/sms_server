@@ -1,0 +1,30 @@
+version: "3.9"
+
+services:
+  sms-server:
+    build: .
+    container_name: sms-server
+    restart: always
+    env_file:
+      - .env
+    depends_on:
+      - redis
+    ports:
+      - "8000:8000"
+    networks:
+      - sms_net
+
+  redis:
+    image: redis:7
+    container_name: redis
+    restart: always
+    volumes:
+      - redis_data:/data
+    networks:
+      - sms_net
+
+networks:
+  sms_net:
+
+volumes:
+  redis_data:
