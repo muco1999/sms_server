@@ -96,11 +96,12 @@ VLESS_REGEX = re.compile(r"^vless://.+", re.IGNORECASE)
 
 def validate_vless(link: str) -> str:
     decoded = unquote(link)
-    print(link)
-    if not VLESS_REGEX.match(decoded):
-        raise HTTPException(status_code=400, detail="Invalid VLESS link")
 
-    return decoded
+    if not decoded.startswith("vless://"):
+        raise HTTPException(400, "Invalid VLESS link")
+
+    return f"v2raytun://import/{decoded}"
+
 
 
 
