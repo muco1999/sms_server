@@ -1,8 +1,12 @@
 from pydantic import BaseModel
 from dotenv import load_dotenv
 import os
+import structlog
+
 
 load_dotenv()
+
+
 
 class Settings(BaseModel):
     SECRET: str

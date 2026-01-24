@@ -12,3 +12,8 @@ def setup_logging(level):
         logger_factory=structlog.PrintLoggerFactory(),
         cache_logger_on_first_use=True,
     )
+
+
+# ✅ 3. Использование в любом файле
+# import structlog
+# log = structlog.get_logger()

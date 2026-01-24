@@ -6,7 +6,7 @@ services:
     container_name: sms-server
     restart: always
     env_file:
-      - .env
+      - .env.docker
     depends_on:
       - redis
     ports:
