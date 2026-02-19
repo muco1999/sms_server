@@ -6,7 +6,7 @@ import re
 from app.redis_store import get_sms
 import datetime
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, Field, ConfigDict
@@ -54,41 +54,102 @@ class SmsIncoming(BaseModel):
     filter: Optional[str] = None  # если приложение сможет прислать filter-name
 
 
+
+
+
+def _normalize_payload(d: dict[str, Any]) -> dict[str, Any]:
+    """
+    Приводим разные варианты ключей к единому формату.
+    """
+    text = d.get("text") or d.get("TEXT") or d.get("msg") or d.get("key") or ""
+    sender = d.get("from") or d.get("FROM") or d.get("in-number") or d.get("sender") or ""
+    time_ = d.get("time") or d.get("TIME") or ""
+    sim = d.get("sim") or d.get("SIM") or d.get("in-sim") or ""
+
+    out = dict(d)
+    out["text"] = str(text)
+    out["from"] = str(sender)
+    out["time"] = str(time_)
+    out["sim"] = str(sim)
+    return out
+
+
+async def _parse_request_to_dict(request: Request) -> dict[str, Any]:
+    """
+    Пытаемся распарсить тело запроса в dict:
+    - JSON -> dict
+    - x-www-form-urlencoded / multipart -> dict(form)
+    - raw text -> пробуем key=value&... или key=value\n...
+    """
+    ct = (request.headers.get("content-type") or "").lower()
+
+    # 1) JSON
+    if "application/json" in ct:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise HTTPException(status_code=400, detail="JSON body must be an object")
+        return data
+
+    # 2) Form
+    if "application/x-www-form-urlencoded" in ct or "multipart/form-data" in ct:
+        form = await request.form()
+        return {k: (v if isinstance(v, str) else str(v)) for k, v in dict(form).items()}
+
+    # 3) Raw (fallback)
+    raw = (await request.body()).decode(errors="ignore").strip()
+    if not raw:
+        return {}
+
+    # 3a) key=value&key2=value2
+    if "&" in raw and "=" in raw:
+        out: dict[str, Any] = {}
+        for part in raw.split("&"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                out[k.strip()] = v.strip()
+        return out
+
+    # 3b) key=value\nkey2=value2
+    out2: dict[str, Any] = {}
+    for line in raw.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out2[k.strip()] = v.strip()
+    if out2:
+        return out2
+
+    # 3c) просто текст
+    return {"text": raw}
+
+
+
 @app.post("/sms/incoming")
-async def incoming(payload: SmsIncoming, request: Request, secret: str = Query(...)) -> Dict[str, Any]:
-    # --- auth ---
+async def incoming(request: Request) -> dict[str, Any]:
+    # 🔐 auth
+    secret = request.query_params.get("secret")
     if secret != settings.SECRET:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
-    # --- normalize ---
-    text = payload.text.strip()
+    payload_raw = await _parse_request_to_dict(request)
+    payload = _normalize_payload(payload_raw)
+
+    text = payload.get("text", "")
     parsed = parse_sms(text)
 
     sms_id = str(uuid.uuid4())
-    now = datetime.datetime.utcnow().isoformat()
-
-    # meta: сохраняем все, что пришло (включая extra поля)
-    meta = payload.model_dump(by_alias=True)
-
     record = {
         "id": sms_id,
-        "time": now,
+        "time": datetime.datetime.utcnow().isoformat(),
         "raw": text,
         "parsed": parsed,
-        "meta": meta,
+        "meta": payload,  # сохраняем уже нормализованный dict
     }
 
     await save_sms(record)
 
-    log.info(
-        "sms_saved",
-        sms_id=sms_id,
-        from_sender=meta.get("from"),
-        sim=meta.get("sim"),
-        has_amount=parsed.get("amount") is not None,
-    )
-
+    log.info("sms_saved", sms_id=sms_id, from_=payload.get("from"), ct=request.headers.get("content-type"))
     return {"status": "ok", "id": sms_id}
+
 
 
 
