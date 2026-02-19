@@ -1,28 +1,29 @@
 import logging
 
-from fastapi import Request
-import uuid, datetime
-from fastapi import FastAPI, Query, HTTPException
+
 from fastapi.responses import RedirectResponse, PlainTextResponse
-from pydantic import BaseModel
-from urllib.parse import unquote
 import re
+from app.redis_store import get_sms
+import datetime
+import uuid
+from typing import Any, Dict, Optional
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from pydantic import BaseModel, Field, ConfigDict
+import structlog
+
 from app.config import settings
 from app.parser import parse_sms
-from app.redis_store import save_sms, get_sms
-
-
-
+from app.redis_store import save_sms
 
 
 from app.logger import setup_logging
-import structlog
 
 setup_logging(logging.INFO)
-log = structlog.get_logger()
 
 
 app = FastAPI(title="Bank SMS Service")
+log = structlog.get_logger()
 
 
 # ========================
@@ -40,40 +41,55 @@ async def health():
 # ========================
 # INCOMING SMS
 # ========================
+class SmsIncoming(BaseModel):
+    """
+    Payload from Android forwarder (JSON).
+    """
+    model_config = ConfigDict(extra="allow")  # сохраняем все лишние поля в meta
+
+    text: str = Field(..., min_length=1)
+    from_: Optional[str] = Field(default=None, alias="from")
+    time: Optional[str] = None
+    sim: Optional[str] = None
+    filter: Optional[str] = None  # если приложение сможет прислать filter-name
+
+
 @app.post("/sms/incoming")
-async def incoming(request: Request):
-    body = (await request.body()).decode()
-
-    data = {}
-    for line in body.splitlines():
-        if "=" in line:
-            k, v = line.split("=", 1)
-            data[k.strip()] = v.strip()
-
-    # проверка секрета
-    # print(data.get("SECRET"))
-    # verify_secret(data.get("SECRET"))
-    secret = request.query_params.get("secret")
-
+async def incoming(payload: SmsIncoming, request: Request, secret: str = Query(...)) -> Dict[str, Any]:
+    # --- auth ---
     if secret != settings.SECRET:
-        raise HTTPException(401)
+        raise HTTPException(status_code=401, detail="Unauthorized")
 
-
-    text = data.get("TEXT", "")
+    # --- normalize ---
+    text = payload.text.strip()
     parsed = parse_sms(text)
 
     sms_id = str(uuid.uuid4())
+    now = datetime.datetime.utcnow().isoformat()
+
+    # meta: сохраняем все, что пришло (включая extra поля)
+    meta = payload.model_dump(by_alias=True)
+
     record = {
         "id": sms_id,
-        "time": datetime.datetime.utcnow().isoformat(),
+        "time": now,
         "raw": text,
         "parsed": parsed,
-        "meta": data,
+        "meta": meta,
     }
 
     await save_sms(record)
 
+    log.info(
+        "sms_saved",
+        sms_id=sms_id,
+        from_sender=meta.get("from"),
+        sim=meta.get("sim"),
+        has_amount=parsed.get("amount") is not None,
+    )
+
     return {"status": "ok", "id": sms_id}
+
 
 
 # ========================
