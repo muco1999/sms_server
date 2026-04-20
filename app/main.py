@@ -3,6 +3,9 @@ import logging
 
 from fastapi.responses import RedirectResponse, PlainTextResponse
 import re
+
+from starlette.responses import HTMLResponse
+
 from app.redis_store import get_sms
 import datetime
 import uuid
@@ -167,7 +170,7 @@ async def query(limit: int = 50):
 # Utils
 # ============================
 
-from urllib.parse import unquote
+from urllib.parse import unquote, quote
 
 VLESS_REGEX = re.compile(r"^vless://.+", re.IGNORECASE)
 
@@ -215,4 +218,76 @@ def connect_raw(link: str):
     """
     vless = validate_vless(link)
     return PlainTextResponse(vless)
+
+
+
+@app.get("/happ/open", response_class=HTMLResponse)
+async def happ_open(url: str = Query(..., description="Subscription URL")):
+    """
+    HTML redirect page:
+    - пытается открыть happ://
+    - если не получилось → fallback на сайт скачивания
+    """
+
+    decoded = unquote(url).strip()
+
+    if not decoded.startswith("http://") and not decoded.startswith("https://"):
+        raise HTTPException(400, "Invalid subscription URL")
+
+    encoded = quote(decoded, safe="")
+    happ_url = f"happ://add/{encoded}"
+
+    html = f"""
+    <!doctype html>
+    <html lang="ru">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Подключение...</title>
+    </head>
+    <body style="font-family: sans-serif; text-align:center; padding-top:40px;">
+
+        <h3>Подключаем VPN...</h3>
+        <p>Если приложение не открылось — нажмите кнопку ниже</p>
+
+        <a href="{happ_url}" style="
+            display:inline-block;
+            padding:12px 20px;
+            background:#4CAF50;
+            color:white;
+            text-decoration:none;
+            border-radius:8px;
+            margin-top:10px;
+        ">
+            Открыть Happ
+        </a>
+
+        <br><br>
+
+        <a href="https://www.happ.su/main/ru">
+            Скачать приложение
+        </a>
+
+        <script>
+            const happUrl = "{happ_url}";
+            const fallback = "https://www.happ.su/main/ru";
+
+            // пробуем открыть приложение
+            setTimeout(() => {{
+                window.location.href = happUrl;
+            }}, 100);
+
+            // fallback если не установлено
+            setTimeout(() => {{
+                window.location.href = fallback;
+            }}, 2000);
+        </script>
+
+    </body>
+    </html>
+    """
+
+    return HTMLResponse(content=html)
+
+
 
